@@ -2,13 +2,13 @@ import sqlite3
 import pandas as pd
 import streamlit as st
 
-# --- PAGE CONFIGURATION ---
+# --- 1. PAGE CONFIGURATION ---
 st.set_page_config(
     page_title="Sahaya-Setu: Disaster Response Platform", layout="wide"
 )
 
 
-# --- DATABASE SETUP ---
+# --- 2. DATABASE INITIALIZATION ---
 def get_connection():
     return sqlite3.connect("sahaya_setu_auth.db")
 
@@ -18,12 +18,21 @@ def init_db():
     c = conn.cursor()
     c.execute(
         """CREATE TABLE IF NOT EXISTS needs (
-            id INTEGER PRIMARY KEY AUTOINCREMENT, location TEXT, resource TEXT, quantity INTEGER, priority TEXT, status TEXT
+            id INTEGER PRIMARY KEY AUTOINCREMENT, 
+            location TEXT, 
+            resource TEXT, 
+            quantity INTEGER, 
+            priority TEXT, 
+            status TEXT
         )"""
     )
     c.execute(
         """CREATE TABLE IF NOT EXISTS inventory (
-            id INTEGER PRIMARY KEY AUTOINCREMENT, agency TEXT, resource TEXT, quantity INTEGER, staging_location TEXT
+            id INTEGER PRIMARY KEY AUTOINCREMENT, 
+            agency TEXT, 
+            resource TEXT, 
+            quantity INTEGER, 
+            staging_location TEXT
         )"""
     )
     conn.commit()
@@ -47,14 +56,17 @@ def load_inventory():
     return df
 
 
-# --- AUTHENTICATION SESSION STATE ---
+# --- 3. SESSION STATE INITIALIZATION ---
 if "logged_in" not in st.session_state:
     st.session_state.logged_in = False
     st.session_state.role = None
     st.session_state.username = ""
 
-# --- SIDEBAR LOGIN WIDGET ---
-st.sidebar.title("🔒 Sahaya-Setu Portal Access")
+if "last_uploaded_file" not in st.session_state:
+    st.session_state.last_uploaded_file = None
+
+# --- 4. SIDEBAR AUTHENTICATION & ADMIN TOOLS ---
+st.sidebar.title("🔒 Sahaya-Setu Access")
 
 if not st.session_state.logged_in:
     st.sidebar.subheader("Login")
@@ -66,7 +78,6 @@ if not st.session_state.logged_in:
     password = st.sidebar.text_input("Password", type="password")
 
     if st.sidebar.button("Log In"):
-        # Simple authentication logic for hackathon demo
         if password == "1234" or password == "":
             st.session_state.logged_in = True
             st.session_state.role = role_choice
@@ -84,21 +95,35 @@ else:
         st.session_state.logged_in = False
         st.session_state.role = None
         st.session_state.username = ""
+        st.session_state.last_uploaded_file = None
         st.rerun()
 
+st.sidebar.divider()
+st.sidebar.subheader("⚙️ Admin Tools")
+if st.sidebar.button("🔴 Reset Database (Wipe Test Data)"):
+    conn = get_connection()
+    c = conn.cursor()
+    c.execute("DELETE FROM needs")
+    c.execute("DELETE FROM inventory")
+    conn.commit()
+    conn.close()
+    st.session_state.last_uploaded_file = None
+    st.sidebar.success("Database wiped clean!")
+    st.rerun()
+
+# --- 5. MAIN HEADER ---
 st.title("🚨 Sahaya-Setu: Multi-Agency Resource & Deduplication Hub")
 st.caption(
-    "Shared real-time emergency matching system across NDRF, Army, and NGOs."
+    "Shared real-time emergency matching system across NDRF, Army, SDRF, and NGOs."
 )
 
 needs_df = load_needs()
 inventory_df = load_inventory()
 
-# --- MAIN CONTROLLER BASED ON ROLES ---
+# --- 6. CONTROLLER BASED ON LOGIN STATUS ---
 if not st.session_state.logged_in:
-    st.warning("👈 Please log in from the sidebar to access the platform features.")
+    st.warning("👈 Please log in from the sidebar to access platform tools.")
 
-    # Show Public Live Summary Dashboard
     st.header("📊 Public Emergency Overview Dashboard")
     c1, c2 = st.columns(2)
     c1.metric("Total Ground Needs Logged", len(needs_df))
@@ -113,9 +138,7 @@ if not st.session_state.logged_in:
     st.dataframe(needs_df, use_container_width=True)
 
 else:
-    # --- LOGGED IN VIEWS ---
-
-    # VIEW 1: FIELD REPORTER
+    # --- ROLE 1: FIELD REPORTER ---
     if st.session_state.role == "Field Reporter / Public":
         tab1, tab2 = st.tabs(
             ["📍 Report Ground Need", "📊 View Ground Needs Status"]
@@ -129,11 +152,11 @@ else:
                     "Resource Needed",
                     [
                         "Food Packets",
-                        "Drinking Water",
+                        "Drinking Water (Liters)",
                         "Medical Kits",
                         "Boats",
                         "Tents",
-                        "Blanket",
+                        "Blankets",
                     ],
                 )
                 qty = st.number_input("Quantity Required", min_value=1, step=10)
@@ -150,7 +173,7 @@ else:
                     )
                     if len(c.fetchall()) > 0:
                         st.warning(
-                            "⚠️ DUPLICATE WARNING: Identical active request detected. Entry will be flagged for merging."
+                            "⚠️ DUPLICATE WARNING: Identical active request detected in this sector."
                         )
 
                     c.execute(
@@ -166,7 +189,7 @@ else:
             st.header("All Reported Ground Needs")
             st.dataframe(needs_df, use_container_width=True)
 
-    # VIEW 2: AGENCY OFFICIAL
+    # --- ROLE 2: AGENCY OFFICIAL ---
     elif (
         st.session_state.role == "Relief Agency Official (NDRF/NGO/Army)"
     ):
@@ -181,55 +204,72 @@ else:
         with tab1:
             st.header("Add Available Supplies")
 
-            st.subheader("Upload CSV File (Bulk)")
+            st.subheader("Option A: Bulk Upload via CSV File")
             uploaded_file = st.file_uploader(
-                "Upload CSV File", type=["csv"], key="agency_csv"
+                "Upload Inventory CSV", type=["csv"], key="agency_csv"
             )
+
+            # CSV UPLOAD DUPLICATION FIX
             if uploaded_file is not None:
-                try:
-                    csv_df = pd.read_csv(uploaded_file)
-                    req_cols = {
-                        "agency",
-                        "resource",
-                        "quantity",
-                        "staging_location",
-                    }
-                    if req_cols.issubset(set(csv_df.columns)):
-                        conn = get_connection()
-                        csv_df.to_sql(
-                            "inventory", conn, if_exists="append", index=False
-                        )
-                        conn.close()
-                        st.success("CSV Inventory successfully saved to DB!")
-                        st.rerun()
-                    else:
-                        st.error(f"CSV Headers must be: {req_cols}")
-                except Exception as e:
-                    st.error(f"Error reading CSV: {e}")
+                if (
+                    st.session_state.last_uploaded_file
+                    != uploaded_file.name
+                ):
+                    try:
+                        csv_df = pd.read_csv(uploaded_file)
+                        req_cols = {
+                            "agency",
+                            "resource",
+                            "quantity",
+                            "staging_location",
+                        }
+
+                        if req_cols.issubset(set(csv_df.columns)):
+                            conn = get_connection()
+                            csv_df.to_sql(
+                                "inventory",
+                                conn,
+                                if_exists="append",
+                                index=False,
+                            )
+                            conn.close()
+
+                            st.session_state.last_uploaded_file = (
+                                uploaded_file.name
+                            )
+                            st.success(
+                                f"Successfully uploaded {len(csv_df)} inventory records!"
+                            )
+                            st.rerun()
+                        else:
+                            st.error(f"CSV Headers must match: {req_cols}")
+                    except Exception as e:
+                        st.error(f"Error reading CSV file: {e}")
 
             st.divider()
 
-            st.subheader("Manual Inventory Input")
+            st.subheader("Option B: Manual Inventory Input")
             with st.form("manual_inv"):
                 agency = st.selectbox(
                     "Agency Name",
                     [
-                        "NDRF",
+                        "NDRF Battalion 1",
                         "Indian Army",
-                        "SDRF",
-                        "Red Cross NGO",
+                        "SDRF Assam",
+                        "Red Cross India",
                         "Goonj NGO",
+                        "Akshaya Patra Foundation",
                     ],
                 )
                 res_inv = st.selectbox(
                     "Resource Type",
                     [
                         "Food Packets",
-                        "Drinking Water",
+                        "Drinking Water (Liters)",
                         "Medical Kits",
                         "Boats",
                         "Tents",
-                        "Blanket",
+                        "Blankets",
                     ],
                 )
                 qty_inv = st.number_input("Quantity", min_value=1, step=10)
@@ -253,7 +293,7 @@ else:
         with tab2:
             st.header("Matching Engine & Multi-Agency Allocation")
             if needs_df.empty:
-                st.info("No needs currently recorded.")
+                st.info("No ground requirements currently recorded.")
             else:
                 for idx, row in needs_df.iterrows():
                     st.subheader(
@@ -278,17 +318,17 @@ else:
                                 )
                                 conn.commit()
                                 conn.close()
-                                st.success("Locked as Fulfilled.")
+                                st.success("Locked as Fulfilled across all views.")
                                 st.rerun()
                         else:
-                            st.success("✅ Fulfilled")
+                            st.success("✅ Fulfilled & Locked")
                     else:
-                        st.error("No inventory matches available.")
+                        st.error("No matching inventory currently available.")
                     st.divider()
 
         with tab3:
-            st.header("Master Data View")
-            st.subheader("Needs Data")
+            st.header("Master System Overview")
+            st.subheader("Ground Requirements Data")
             st.dataframe(needs_df, use_container_width=True)
-            st.subheader("Inventory Data")
+            st.subheader("Agency Inventory Data")
             st.dataframe(inventory_df, use_container_width=True)
